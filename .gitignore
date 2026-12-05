@@ -1,0 +1,8 @@
+state/
+backup-*/
+backups/
+node_modules/
+installation.json
+__pycache__/
+*.pyc
+test-results/

@@ -1,0 +1,23 @@
+{
+  "name": "magpie-session-turn-limit",
+  "version": "2.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Trigger native Codex compaction with durable request counting, history recovery and model-item protection.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xiangyu5230/magpie-session-turn-limit.git"
+  },
+  "homepage": "https://github.com/xiangyu5230/magpie-session-turn-limit#readme",
+  "keywords": ["magpie-plugin", "magpie", "middleware", "codex", "compaction"],
+  "magpie": {
+    "middleware": "./session-turn-limit.middleware.mjs",
+    "hooks": "./session-turn-limit.hooks.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/middleware.test.mjs test/autocompact.test.mjs test/hooks.test.mjs test/history.test.mjs",
+    "test:gateway": "node --test test/gateway.integration.test.mjs",
+    "test:codex": "python test/codex-autocompact.integration.py"
+  }
+}
