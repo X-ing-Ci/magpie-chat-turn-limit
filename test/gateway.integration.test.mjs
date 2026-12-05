@@ -18,7 +18,8 @@ const binaryLookup = process.env.MAGPIE_TEST_BINARY ? undefined : spawnSync(
 );
 const installedBinary = process.env.MAGPIE_TEST_BINARY || binaryLookup?.stdout?.trim().split(/\r?\n/)[0];
 const pluginFile = fileURLToPath(new URL("../session-turn-limit.middleware.mjs", import.meta.url));
-const targetProvider = "https-cn2-s2api-top";
+const targetProvider = "chatflowsai";
+const communityProviders = ["omniai", "apikey", "xingchi"];
 const otherProvider = "unrelated-fixture";
 const model = "gpt-6";
 const originalMessage = "This conversation has reached 100 model turns. Run /compact to continue with a summarized context, or /new to start a new session.";
@@ -81,7 +82,7 @@ async function stop(child) {
   } finally { clearTimeout(timer); }
 }
 
-test("installed Magpie rewrites only the intended Responses errors", { timeout: 120_000 }, async (t) => {
+test("installed Magpie signals at 100 and rewrites only the intended Responses errors", { timeout: 120_000 }, async (t) => {
   if (!installedBinary) {
     t.skip("Magpie integration binary unavailable; set MAGPIE_TEST_BINARY or add magpie to PATH");
     return;
@@ -178,7 +179,7 @@ test("installed Magpie rewrites only the intended Responses errors", { timeout: 
   const dataInfo = await cli("data");
   assert.ok(dataInfo.toLowerCase().replaceAll("\\", "/").includes(path.join(portable, "data").toLowerCase().replaceAll("\\", "/")), "portable data directory was not isolated");
   await cli("plugin", "add", pluginFile);
-  for (const id of [targetProvider, otherProvider]) {
+  for (const id of [targetProvider, ...communityProviders, otherProvider]) {
     await cli("provider", "add", id, `id=${id}`, `responses=${upstreamOrigin}/v1`, `key=fixture-local-only-${id}`, `models=${model}`, "list=off", "errors=pass", "patience=off", "socket=off", "codex=as-sent");
   }
   gateway = spawn(binary, ["serve"], { env, cwd: portable, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -208,7 +209,31 @@ test("installed Magpie rewrites only the intended Responses errors", { timeout: 
     const text = await response.text();
     assert.equal(upstreamCalls.length, before + 1, `fixture must reach the local upstream exactly once: ${fixture}; ${text}\n${gatewayOutput}`);
     assert.deepEqual(upstreamCalls.at(-1).body.input, body.input, "middleware changed request input");
+    assert.equal(Object.hasOwn(upstreamCalls.at(-1).body, "__magpie_turn_limit"), false, "private counter leaked upstream");
     return { response, text };
+  }
+
+  for (const id of [targetProvider, ...communityProviders]) {
+    await t.test(`${id}: default 99/100 boundary and HTTP/SSE error compatibility`, async () => {
+      for (const stream of [false, true]) {
+        for (const attempts of [99, 100, 101]) {
+          const { response, text } = await request("normal", id, stream, {
+            __magpie_turn_limit: { version: 1, attempts },
+          });
+          assert.equal(response.status, 200);
+          const completed = stream
+            ? eventsFrom(text).find((event) => event.type === "response.completed")?.response
+            : JSON.parse(text);
+          assert.equal(completed?.usage?.total_tokens, attempts < 100 ? 15 : 1000000000);
+        }
+        const { response, text } = await request(stream ? "stream-limit" : "http-limit", id, stream);
+        assert.equal(response.status, stream ? 200 : 400);
+        const failure = stream
+          ? eventsFrom(text).find((event) => event.type === "response.failed")?.response
+          : JSON.parse(text);
+        assert.equal(failure?.error?.code, "context_length_exceeded");
+      }
+    });
   }
 
   await t.test("HTTP 400 error keeps its status and receives the standard error code", async () => {

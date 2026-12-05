@@ -27,9 +27,9 @@ import traceback
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PROVIDER = "https-cn2-s2api-top"
+PROVIDER = "chatflowsai"
 MODEL = "gpt-6-astra"
-THRESHOLD = 90
+THRESHOLD = 100
 MODEL_ITEM_LIMIT = 10
 MARKER = f"OFFLINE_{THRESHOLD}_TURN_MEMORY_MARKER"
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -112,8 +112,9 @@ def run(plugin: Path, binary: Path, report: dict, scenario: str):
     report["plugin_sha256_start"] = plugin_hashes(plugin)
     report["plugin_sha256"] = dict(report["plugin_sha256_start"])
     normal_boundary = MODEL_ITEM_LIMIT // 2 if scenario == "model-items" else THRESHOLD
-    options = {"turnLimit": THRESHOLD,
-               "modelItemLimit": MODEL_ITEM_LIMIT if scenario == "model-items" else 10000}
+    # Leave turnLimit unset to exercise the shipped 100-request default.
+    # Multiple assistant items per reply must not mask that request boundary.
+    options = {"modelItemLimit": MODEL_ITEM_LIMIT if scenario == "model-items" else 10000}
     report.update({"scenario": scenario, "plugin_options": options,
                    "expected_normal_before_compaction": normal_boundary})
     parent = Path(tempfile.gettempdir()).resolve()

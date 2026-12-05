@@ -9,7 +9,7 @@ const error = () => ({ code: SOURCE, type: "invalid_request_error", message, req
 const context = (overrides = {}, request = {}) => {
   const ctx = { protocol: "responses", path: "/v1/responses", status: 400,
     model: "group/example", state: {}, options: {},
-    provider: { id: "https-cn2-s2api-top", origin: "https://cn2.s2api.top" }, ...overrides };
+    provider: { id: "chatflowsai", origin: "https://ai.chatflowsai.com" }, ...overrides };
   onRequest(request, ctx);
   return ctx;
 };
@@ -47,7 +47,7 @@ test("stream response.failed retains id, usage, sequence and partial output", ()
 });
 
 test("matches the user's provider-wrapped error inside the failure message", () => {
-  const wrapped = "[https://cn2.s2api.top]: " + message +
+  const wrapped = "[https://ai.chatflowsai.com]: " + message +
     " (HTTP 400, session_turn_limit_exceeded, request id 0bfe8245-898d-4276-bb2c-57b3ffc7d949)";
   const result = onEvent({ type: "response.failed", response: {
     error: { code: "upstream_error", message: wrapped } } }, context());
@@ -77,14 +77,80 @@ test("normalizes flat HTTP and embedded failed-response envelopes", () => {
 test("does not remap a non-target provider or a lookalike domain", () => {
   for (const provider of [
     { id: "other", origin: "https://other.example" },
-    { id: "other", origin: "https://cn2.s2api.top.attacker.example" },
+    { id: "other", origin: "https://ai.chatflowsai.com.attacker.example" },
     {}, undefined,
   ]) assert.equal(onResponse({ error: error() }, context({ provider })), undefined);
 });
 
 test("supports the exact origin under a different local provider id", () => {
-  const ctx = context({ provider: { id: "renamed", origin: "https://cn2.s2api.top" } });
+  const ctx = context({ provider: { id: "renamed", origin: "https://ai.chatflowsai.com" } });
   assert.equal(onResponse({ error: error() }, ctx).error.code, TARGET);
+});
+
+const relayScope = [
+  { ids: ["chatflowsai"], origins: ["https://ai.chatflowsai.com"] },
+  { ids: ["omniai"], origins: ["https://sub.omniai.cc"] },
+  { ids: ["apikey", "https-apikey-casa-v1"], origins: ["https://apikey.casa"] },
+  { ids: ["xingchi", "xingchiapi"], origins: ["https://xingchiapi.com"] },
+];
+
+for (const { ids, origins } of relayScope) {
+  test(`default relay scope: ${ids[0]} IDs and origins independently enable signals and error compatibility`, () => {
+    const providers = [
+      ...ids.map((id) => ({ id, origin: "https://unrelated.example" })),
+      ...origins.flatMap((origin) => [
+        { id: "custom-local-name", origin },
+        { id: "custom-local-name", origin: origin.toUpperCase() + "/" },
+      ]),
+    ];
+    for (const provider of providers) {
+      const request = { __magpie_turn_limit: { version: 1, attempts: 100 } };
+      const success = { status: "completed", output: [], usage: { total_tokens: 7 } };
+      const ctx = context({ provider, status: 200 }, request);
+      assert.equal(onResponse(success, ctx).usage.total_tokens, 1000000000);
+      assert.equal(onEvent({ type: "response.completed", response: success }, ctx).response.usage.total_tokens, 1000000000);
+      assert.equal(onResponse({ error: error() }, context({ provider })).error.code, TARGET);
+      assert.equal(onEvent({ type: "response.failed", response: { error: error() } }, ctx).response.error.code, TARGET);
+    }
+  });
+}
+
+test("relay matching rejects API-key name fragments and domains embedded in other URLs", () => {
+  const providers = [
+    { id: "anyrouter", origin: "https://anyrouter.top" },
+    { id: "anyrouter-2", origin: "https://anyrouter.top" },
+    { id: "apifuli", origin: "https://apifuli.com" },
+    { id: "api666-zzzcoding", origin: "https://api666.zzzcoding.org" },
+    { id: "https-cn2-s2api-top", origin: "https://cn2.s2api.top" },
+    { id: "https-cn2-s2api-top", origin: "https://api.s2api.top" },
+    { id: "my-apikey-test" }, { id: "apikey-openai" }, { id: "chatflowsai-copy" },
+    { id: "openai", origin: "https://api.openai.com" },
+    { id: "renamed", origin: "https://other.example/apikey" },
+    { id: "renamed", origin: "https://other.example?apikey=fixture" },
+    ...relayScope.flatMap(({ origins }) => origins.flatMap((origin) => [
+      { origin: origin + ".attacker.example" },
+      { origin: origin + "@attacker.example" },
+      { origin: "https://other.example?upstream=" + origin },
+      { origin: origin + "/v1" },
+    ])),
+  ];
+  for (const provider of providers) {
+    assert.equal(onResponse({ error: error() }, context({ provider })), undefined);
+    const ctx = context({ provider, status: 200 }, { __magpie_turn_limit: { version: 1, attempts: 100 } });
+    assert.equal(onResponse({ status: "completed", output: [] }, ctx), undefined);
+  }
+});
+
+test("explicit selectors fully replace each default list and empty lists disable every relay", () => {
+  for (const { ids, origins } of relayScope) {
+    const provider = { id: ids[0], origin: origins[0] };
+    for (const options of [
+      { providers: [], origins: [] },
+      { providers: ["custom-only"], origins: ["https://custom.example"] },
+    ]) assert.equal(onResponse({ error: error() }, context({ provider, options })), undefined);
+    assert.equal(onResponse({ error: error() }, context({ provider, options: { providers: [] } })).error.code, TARGET);
+    assert.equal(onResponse({ error: error() }, context({ provider, options: { origins: [] } })).error.code, TARGET);
+  }
 });
 
 test("uses the last provider after routing fallback", () => {
@@ -92,6 +158,9 @@ test("uses the last provider after routing fallback", () => {
   ctx.provider = { id: "unrelated", origin: "https://other.example" };
   onProvider({}, ctx);
   assert.equal(onResponse({ error: error() }, ctx), undefined);
+  ctx.provider = { id: "custom-local-name", origin: "https://sub.omniai.cc" };
+  onProvider({}, ctx);
+  assert.equal(onResponse({ error: error() }, ctx).error.code, TARGET);
 });
 
 test("provider selectors can be changed or explicitly disabled", () => {

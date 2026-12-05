@@ -48,7 +48,7 @@ await time("middleware.onRequest", 2000, async () => {
   marked = marked || await hooks.onRequest(body, { protocol: "responses", options, key: { id: "k" } });
   return mw.onRequest(marked, { state: {} });
 });
-const provider = { id: "https-cn2-s2api-top" };
+const provider = { id: "chatflowsai" };
 const response = { status: "completed", output: [{ type: "message", role: "assistant", content: [] }], usage: { total_tokens: 5 } };
 await time("middleware.onEvent completed", 20000, () => {
   const ctx = { state: {}, options: {}, protocol: "responses", provider };

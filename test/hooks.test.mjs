@@ -26,20 +26,23 @@ async function fixture(t) {
   return { directory, ctx };
 }
 
-test("persists the exact sequential inference-attempt count through the 90th request", async (t) => {
+test("persists the exact sequential inference-attempt count through the 100th request and beyond", async (t) => {
   const { directory, ctx } = await fixture(t);
   const body = request();
-  for (let n = 1; n <= 91; n++) {
+  let stateFile;
+  for (let n = 1; n <= 101; n++) {
     const out = await onRequest(body, ctx);
     assert.deepEqual(out[marker], { version: 1, attempts: n, modelItems: 0 });
     const { [marker]: removed, ...preserved } = out;
     assert.deepEqual(preserved, body);
+    stateFile ??= (await readdir(directory)).find((file) => file.endsWith(".json"));
+    assert.deepEqual(JSON.parse(await readFile(path.join(directory, stateFile), "utf8")), { version: 1, attempts: n });
   }
   assert.equal(Object.hasOwn(body, marker), false);
   const files = await readdir(directory);
   assert.equal(files.length, 1);
   assert.match(files[0], /^[a-f0-9]{64}\.json$/);
-  assert.deepEqual(JSON.parse(await readFile(path.join(directory, files[0]), "utf8")), { version: 1, attempts: 91 });
+  assert.deepEqual(JSON.parse(await readFile(path.join(directory, files[0]), "utf8")), { version: 1, attempts: 101 });
 });
 
 test("new module instances and concurrent requests share durable counters", async (t) => {
@@ -93,12 +96,12 @@ const history = (replies) => Array.from({ length: replies }, (_, n) => [
   { type: "message", role: "assistant", content: "Done" },
 ]).flat();
 
-test("takes over 89 historical replies at 90 and never adds the same history twice", async (t) => {
+test("takes over 99 historical replies at 100 and never adds the same history twice", async (t) => {
   const { ctx } = await fixture(t);
-  const body = request({ input: [...history(89), { role: "user", content: "Continue" }] });
+  const body = request({ input: [...history(99), { role: "user", content: "Continue" }] });
   const original = structuredClone(body);
-  assert.equal((await onRequest(body, ctx))[marker].attempts, 90);
-  assert.equal((await onRequest(body, ctx))[marker].attempts, 91);
+  assert.equal((await onRequest(body, ctx))[marker].attempts, 100);
+  assert.equal((await onRequest(body, ctx))[marker].attempts, 101);
   assert.deepEqual(body, original);
 });
 
@@ -108,27 +111,27 @@ test("history catches up existing state after missing requests without decreasin
   assert.equal((await onRequest(request({ input: history(45) }), ctx))[marker].attempts, 46);
   assert.equal((await onRequest(request({ input: history(45) }), ctx))[marker].attempts, 47);
   assert.equal((await onRequest(request({ input: history(2) }), ctx))[marker].attempts, 48);
-  const concurrent = await Promise.all(Array.from({ length: 5 }, () => onRequest(request({ input: history(89) }), ctx)));
-  assert.deepEqual(concurrent.map((row) => row[marker].attempts).sort((a, b) => a - b), [90, 91, 92, 93, 94]);
+  const concurrent = await Promise.all(Array.from({ length: 5 }, () => onRequest(request({ input: history(99) }), ctx)));
+  assert.deepEqual(concurrent.map((row) => row[marker].attempts).sort((a, b) => a - b), [100, 101, 102, 103, 104]);
 });
 
 test("a summarized new window starts at one and upgrading does not reset existing state", async (t) => {
   const { ctx } = await fixture(t);
-  const old = request({ input: history(89) });
-  assert.equal((await onRequest(old, ctx))[marker].attempts, 90);
+  const old = request({ input: history(99) });
+  assert.equal((await onRequest(old, ctx))[marker].attempts, 100);
   const input = [...history(12), { role: "user", content:
     "Another language model started to solve this problem and produced a summary of its thinking process. Summary." },
     { role: "user", content: "Continue" }];
   const next = request({ input, client_metadata: { thread_id: "thread-a", "x-codex-window-id": "thread-a:1" } });
   assert.equal((await onRequest(next, ctx))[marker].attempts, 1);
   assert.equal((await onRequest(next, ctx))[marker].attempts, 2);
-  assert.equal((await onRequest(old, ctx))[marker].attempts, 91);
+  assert.equal((await onRequest(old, ctx))[marker].attempts, 101);
 });
 
 test("history recovery can be disabled while the durable counter still advances", async (t) => {
   const { ctx } = await fixture(t);
   const options = { ...ctx.options, historyRecovery: false };
-  const body = request({ input: history(89) });
+  const body = request({ input: history(99) });
   assert.equal((await onRequest(body, { ...ctx, options }))[marker].attempts, 1);
   assert.equal((await onRequest(body, { ...ctx, options }))[marker].attempts, 2);
 });
@@ -150,8 +153,29 @@ test("corrupt state causes an early trigger instead of resetting progress", asyn
   const [file] = await readdir(directory);
   for (const corrupt of ["{broken", "null", "[]", "7"]) {
     await writeFile(path.join(directory, file), corrupt);
-    assert.ok((await onRequest(request(), ctx))[marker].attempts >= 90);
+    assert.equal((await onRequest(request(), ctx))[marker].attempts, 101);
   }
+});
+
+test("invalid turn limits fall back to 100 when recovering corrupt state", async (t) => {
+  const { directory, ctx } = await fixture(t);
+  await onRequest(request(), ctx);
+  const [file] = (await readdir(directory)).filter((name) => name.endsWith(".json"));
+  for (const turnLimit of ["3", 0, -1, 1.5]) {
+    await writeFile(path.join(directory, file), "{broken");
+    const options = { ...ctx.options, turnLimit };
+    assert.equal((await onRequest(request(), { ...ctx, options }))[marker].attempts, 101,
+      `invalid turnLimit ${JSON.stringify(turnLimit)} must use the default limit`);
+  }
+});
+
+test("an explicit turn limit is used when recovering corrupt state", async (t) => {
+  const { directory, ctx } = await fixture(t);
+  await onRequest(request(), ctx);
+  const [file] = (await readdir(directory)).filter((name) => name.endsWith(".json"));
+  await writeFile(path.join(directory, file), "{broken");
+  const options = { ...ctx.options, turnLimit: 3 };
+  assert.equal((await onRequest(request(), { ...ctx, options }))[marker].attempts, 4);
 });
 
 test("a cancelled request does not reserve another attempt", async (t) => {
@@ -223,5 +247,5 @@ test("an empty (torn) state file triggers early instead of resetting", async (t)
   await onRequest(request(), ctx);
   const [file] = (await readdir(directory)).filter((f) => f.endsWith(".json"));
   await writeFile(path.join(directory, file), "");
-  assert.ok((await onRequest(request(), ctx))[marker].attempts >= 90);
+  assert.equal((await onRequest(request(), ctx))[marker].attempts, 101);
 });
