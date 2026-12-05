@@ -3,7 +3,7 @@
   "version": "2.2.0",
   "private": true,
   "type": "module",
-  "description": "Native Codex compaction at 100 model requests or output items for community relays, with durable counting and history recovery.",
+  "description": "为 ChatflowsAI、OmniAi、APIKEY、星驰提供 Codex 原生自动压缩：达到 100 次模型请求或 100 个模型输出项时触发，支持持久计数和历史恢复。",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -12,6 +12,10 @@
   "homepage": "https://github.com/xiangyu5230/magpie-session-turn-limit#readme",
   "keywords": ["magpie-plugin", "magpie", "middleware", "codex", "compaction"],
   "magpie": {
+    "name": "会话上限自动压缩",
+    "summary": {
+      "zh": "为 ChatflowsAI、OmniAi、APIKEY、星驰提供 Codex 原生自动压缩：达到 100 次模型请求或 100 个模型输出项时触发，支持持久计数和历史恢复。"
+    },
     "middleware": "./session-turn-limit.middleware.mjs",
     "hooks": "./session-turn-limit.hooks.mjs"
   },
