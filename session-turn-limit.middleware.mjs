@@ -1,9 +1,9 @@
 // Magpie gateway middleware; no Node/Bun imports or network requests.
 // Install the package directory to include the durable request counter hook.
-// Options: { off: false, providers: ["https-cn2-s2api-top"],
-//            origins: ["https://cn2.s2api.top"], turnLimit: 90, modelItemLimit: 90,
-//            signalTokens: 1000000000 }
-// After reply 90, signal Codex's native auto-compaction before further sampling.
+// Options: { off: false, turnLimit: 100, modelItemLimit: 100,
+//            signalTokens: 1000000000, providers: [...], origins: [...] }
+// See README for the default community relay scope and selector overrides.
+// After reply 100 (or the model-item limit), signal native auto-compaction.
 // Only total_tokens changes; upstream input/output/cache billing stays intact.
 
 export const events = ["response.completed", "response.failed", "error"];
@@ -14,6 +14,16 @@ const STATE_KEY = "sessionTurnLimitCompaction";
 const COUNT_KEY = "sessionTurnLimitAttempts";
 const ITEMS_KEY = "sessionTurnLimitModelItems";
 const MARKER = "__magpie_turn_limit";
+// Exact local IDs (including documented aliases) or exact public API origins.
+// Do not match name fragments: "apikey" is a particular relay, not any API key.
+const DEFAULT_PROVIDERS = [
+  "chatflowsai", "omniai", "apikey", "https-apikey-casa-v1",
+  "xingchi", "xingchiapi",
+];
+const DEFAULT_ORIGINS = [
+  "https://ai.chatflowsai.com", "https://sub.omniai.cc", "https://apikey.casa",
+  "https://xingchiapi.com",
+];
 const SUMMARY_PREFIX = "Another language model started to solve this problem and produced a summary of its thinking process.";
 const COMPACT_PROMPTS = [
   "You are performing a CONTEXT CHECKPOINT COMPACTION.",
@@ -166,8 +176,8 @@ function enabled(ctx) {
   if (/\/responses\/compact\/?(?:\?|$)/.test(ctx.path || "")) return false;
   const provider = ctx.provider;
   if (!object(provider)) return false;
-  const ids = options.providers === undefined ? ["https-cn2-s2api-top"] : options.providers;
-  const origins = options.origins === undefined ? ["https://cn2.s2api.top"] : options.origins;
+  const ids = options.providers === undefined ? DEFAULT_PROVIDERS : options.providers;
+  const origins = options.origins === undefined ? DEFAULT_ORIGINS : options.origins;
   if (Array.isArray(ids) && ids.some((id) => typeof id === "string" && id === provider.id)) return true;
   if (typeof provider.origin !== "string" || !Array.isArray(origins)) return false;
   const origin = provider.origin.toLowerCase().replace(/\/+$/, "");
@@ -203,7 +213,7 @@ function normalized(error) {
 function compactionSignal(response, ctx) {
   const options = object(ctx.options) ? ctx.options : {};
   const limit = Number.isSafeInteger(options.turnLimit) && options.turnLimit > 0
-    ? options.turnLimit : 90;
+    ? options.turnLimit : 100;
   // A valid native-hook reservation also establishes the thread/window and
   // excludes prewarm/memory requests. History alone must not bypass that scope.
   if (!(ctx.state[COUNT_KEY] > 0) || !object(response) || response.status !== "completed" || response.error) return;

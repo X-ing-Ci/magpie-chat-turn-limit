@@ -14,7 +14,7 @@ import { compactionRequest, historyUsage, turnMetadata } from "./session-turn-li
 
 const DIRECTORY = path.join(path.dirname(fileURLToPath(import.meta.url)), "state");
 const MARKER = "__magpie_turn_limit";
-const DEFAULT_LIMIT = 90;
+const DEFAULT_LIMIT = 100;
 const DEFAULT_TTL_DAYS = 14;
 const MAX_ID_LENGTH = 1024;
 const MAX_STATE_BYTES = 1024;

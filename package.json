@@ -1,9 +1,9 @@
 {
   "name": "magpie-session-turn-limit",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
-  "description": "Trigger native Codex compaction with durable request counting, history recovery and model-item protection.",
+  "description": "Native Codex compaction at 100 model requests or output items for community relays, with durable counting and history recovery.",
   "license": "MIT",
   "repository": {
     "type": "git",
