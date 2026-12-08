@@ -1,6 +1,6 @@
 {
   "name": "magpie-chat-turn-limit",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
   "type": "module",
   "description": "为 ChatflowsAI、OmniAi、APIKEY、星驰提供 Codex 原生自动压缩：达到 100 次模型请求或 100 个模型输出项时触发，支持持久计数和历史恢复。",

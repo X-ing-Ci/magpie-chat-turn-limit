@@ -163,6 +163,52 @@ test("uses the last provider after routing fallback", () => {
   assert.equal(onResponse({ error: error() }, ctx).error.code, TARGET);
 });
 
+test("ai-toolbox: provider id captured by onProvider reaches the response hooks", () => {
+  const request = { __magpie_turn_limit: { version: 1, attempts: 100 } };
+  const ctx = context({ provider: undefined, status: 200,
+    options: { providers: ["custom-x"], origins: [] } }, request);
+  // ai-toolbox gives provider only to onProvider; the later hooks share state.
+  onProvider({}, { state: ctx.state, provider: { id: "custom-x" } });
+  const success = { status: "completed", output: [], usage: { total_tokens: 7 } };
+  assert.equal(onResponse(success, ctx).usage.total_tokens, 1000000000);
+  assert.equal(onEvent({ type: "response.completed", response: success }, ctx)
+    .response.usage.total_tokens, 1000000000);
+  assert.equal(onResponse({ error: error() }, ctx).error.code, TARGET);
+  assert.equal(onEvent({ type: "response.failed", response: { error: error() } }, ctx)
+    .response.error.code, TARGET);
+});
+
+test("ai-toolbox: a captured provider outside the configured ids stays inert", () => {
+  const request = { __magpie_turn_limit: { version: 1, attempts: 100 } };
+  const ctx = context({ provider: undefined, status: 200 }, request);
+  onProvider({}, { state: ctx.state, provider: { id: "other" } });
+  assert.equal(onResponse({ error: error() }, ctx), undefined);
+  assert.equal(onResponse({ status: "completed", output: [] }, ctx), undefined);
+});
+
+test("diagnostics report compaction requests, signals and error rewrites", (t) => {
+  const log = t.mock.method(console, "log", () => {});
+  const compaction = context({}, { client_metadata: { request_kind: "compaction" } });
+  assert.ok(log.mock.calls.some((call) =>
+    String(call.arguments[0]).includes("检测到压缩请求")));
+  assert.equal(compaction.state.sessionTurnLimitCompaction, true);
+
+  const request = { __magpie_turn_limit: { version: 1, attempts: 100 } };
+  const ctx = context({ status: 200 }, request);
+  onResponse({ status: "completed", output: [], usage: { total_tokens: 7 } }, ctx);
+  assert.ok(log.mock.calls.some((call) => {
+    const message = String(call.arguments[0]);
+    return message.includes("已发送自动压缩信号") &&
+      message.includes("provider=chatflowsai") &&
+      message.includes("attempts=100");
+  }));
+
+  onResponse({ error: error() }, ctx);
+  assert.ok(log.mock.calls.some((call) =>
+    String(call.arguments[0]).includes("错误已改写") &&
+    String(call.arguments[0]).includes("context_length_exceeded")));
+});
+
 test("provider selectors can be changed or explicitly disabled", () => {
   const ctx = context({ provider: { id: "custom" }, options: { providers: ["custom"], origins: [] } });
   assert.equal(onResponse({ error: error() }, ctx).error.code, TARGET);

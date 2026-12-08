@@ -2,7 +2,7 @@
 
 Magpie 100 轮自动压缩插件。
 
-版本：**2.2.0** · [MIT 许可证](./LICENSE)
+版本：**2.3.0** · [MIT 许可证](./LICENSE)
 
 默认在同一 Codex 上下文窗口达到 **100 次普通模型请求**，或当前历史与新回复合计达到
 **100 个原生模型输出项**时，向客户端发送上下文用量信号。两个条件任意一个达到即触发。
@@ -126,6 +126,78 @@ magpie plugin options magpie-chat-turn-limit '{"providers":["my-provider-id"],"o
 **Codex 显示的 total token 总数会包含这一人工信号值，不能再用它判断真实用量。**
 现有输入、输出、缓存 token 字段不改写；上游完全省略 usage 时补齐解析器需要的输入/输出零值。
 Magpie 在响应 middleware 之前记录上游用量。插件没有额外发起模型调用；摘要请求由 Codex 正常发起。
+
+## ai-toolbox 兼容
+
+同一套 hooks 和 middleware 也可在 ai-toolbox 的 Magpie 兼容插件系统中运行。
+ai-toolbox 只在 `onProvider` 暴露实际尝试的 provider，插件会在请求内记住最后一次 provider，
+`onEvent` / `onResponse` 再用它判断是否发送压缩信号或转换错误。
+
+```sh
+aitoolbox plugin install github:xiangyu5230/magpie-chat-turn-limit
+aitoolbox plugin reload magpie-chat-turn-limit
+```
+
+ai-toolbox 中必须用实际 provider ID 配置范围。默认的 ChatflowsAI、OmniAi、APIKEY、星驰 ID
+是 Magpie 本地配置名，通常不会命中 ai-toolbox 的 provider 记录。
+
+**第一步：查 provider ID**（按你的渠道来源选一条）：
+
+```powershell
+aitoolbox provider list --cli codex --json   # Codex 里配置的供应商
+aitoolbox channel list --json                # 自定义渠道，ID 形如 custom-xxxx
+aitoolbox plugin providers --json            # 插件提供的渠道
+```
+
+**第二步：写入插件配置**。`--set` 是**整对象替换**，不是合并；要保留的字段都要写进去：
+
+```powershell
+aitoolbox plugin options magpie-chat-turn-limit --set '{
+  "turnLimit": 100,
+  "modelItemLimit": 100,
+  "historyRecovery": true,
+  "signalTokens": 1000000000,
+  "providers": ["custom-xxxx"],
+  "origins": [],
+  "off": false
+}'
+```
+
+只改轮数时也必须保留 `providers`：
+
+```powershell
+aitoolbox plugin options magpie-chat-turn-limit --set '{"turnLimit":80,"providers":["custom-xxxx"],"origins":[]}'
+```
+
+不写 `stateDirectory` 时，计数默认保存在插件安装目录的 `state` 文件夹；迁移目录时要连同已有计数文件一起保留。
+
+同一上游地址对应多条 provider 记录时，把它们全部列进 `providers`；ai-toolbox 不提供
+origin 匹配，所以不要只依赖地址。
+
+**第三步：确认已加载**：
+
+```powershell
+aitoolbox plugin list --json
+aitoolbox plugin get magpie-chat-turn-limit --json
+```
+
+然后正常发一次 Codex 请求，在插件中心「诊断日志」里应能看到计数/信号相关输出。
+
+ai-toolbox 的限制：
+
+- `onProvider` 只提供 `id/name/account/model`，没有 Magpie 的规范化 `origin`；
+  `origins` 在 ai-toolbox 中不生效，请用 `providers` 按 ID 匹配。
+- 请求记录里的上游地址目前不进入插件钩子，不能当 origin 使用；需要按地址匹配时，
+  应由宿主导出规范化 origin，或继续使用 provider ID。
+- ai-toolbox 的异步 hooks 没有网关访问 key（网关只监听 `127.0.0.1`），计数键中的 key 维度为空；
+  计数仍按 thread + context window 分开，不会合并不同会话。
+
+**诊断日志**：ai-toolbox 插件中心的「诊断日志」会显示 middleware 的 `console.log`（自动脱敏）。
+插件会在以下时机写一行，只含 provider ID、计数和阈值，不含会话正文：
+
+- 检测到 Codex 压缩请求：`检测到压缩请求，跳过计数与改写`
+- 达到阈值并发送压缩信号：`已发送自动压缩信号：provider=... attempts=... items=...`
+- 改写上游轮数错误：`错误已改写：session_turn_limit_exceeded -> context_length_exceeded`
 
 ## 错误兼容与压缩排除
 

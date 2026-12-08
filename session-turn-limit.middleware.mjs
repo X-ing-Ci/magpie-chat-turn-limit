@@ -13,6 +13,7 @@ const CONTEXT_CODE = "context_length_exceeded";
 const STATE_KEY = "sessionTurnLimitCompaction";
 const COUNT_KEY = "sessionTurnLimitAttempts";
 const ITEMS_KEY = "sessionTurnLimitModelItems";
+const PROVIDER_KEY = "sessionTurnLimitProvider";
 const MARKER = "__magpie_turn_limit";
 // Exact local IDs (including documented aliases) or exact public API origins.
 // Do not match name fragments: "apikey" is a particular relay, not any API key.
@@ -32,6 +33,12 @@ const COMPACT_PROMPTS = [
 
 function object(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function log(message) {
+  // Magpie and ai-toolbox both expose console inside the middleware sandbox.
+  // Keep the diagnostic optional so a host without console still applies the response.
+  try { console.log("[magpie-chat-turn-limit] " + message); } catch { /* console is optional */ }
 }
 
 function metadataObject(value) {
@@ -144,9 +151,11 @@ export function historyUsage(body) {
 export function onRequest(body, ctx) {
   if (!object(ctx.state)) ctx.state = {};
   // Always overwrite request-local state; Magpie pools JS runtimes.
-  ctx.state[STATE_KEY] = object(body) && compactionRequest(body, ctx);
+  const compaction = object(body) && compactionRequest(body, ctx);
+  ctx.state[STATE_KEY] = compaction;
   ctx.state[COUNT_KEY] = 0;
   ctx.state[ITEMS_KEY] = 0;
+  if (compaction) log("检测到压缩请求，跳过计数与改写");
   if (!object(body) || !Object.prototype.hasOwnProperty.call(body, MARKER)) return;
   const marker = body[MARKER];
   if (object(marker) && marker.version === 1 && Number.isSafeInteger(marker.attempts) && marker.attempts > 0) {
@@ -165,7 +174,33 @@ export function onRequest(body, ctx) {
 // Declaring this hook makes Magpie attach the actual tried provider to ctx.
 // It is refreshed on fallback, so routing groups are scoped to the provider
 // that actually answered, not the group's public model name.
-export function onProvider() {}
+//
+// ai-toolbox only exposes `provider` to onProvider, not to onEvent/onResponse.
+// Keep the last attempt in request-local state so the response hooks can use it.
+export function onProvider(body, ctx) {
+  if (!object(ctx) || !object(ctx.state) || !object(ctx.provider)) return;
+  const provider = ctx.provider;
+  if (typeof provider.id !== "string" || !provider.id) return;
+  ctx.state[PROVIDER_KEY] = typeof provider.origin === "string" && provider.origin
+    ? { id: provider.id, origin: provider.origin }
+    : { id: provider.id };
+}
+
+function activeProvider(ctx) {
+  if (object(ctx.provider)) return ctx.provider;
+  const saved = ctx.state && ctx.state[PROVIDER_KEY];
+  return object(saved) ? saved : undefined;
+}
+
+function providerLabel(ctx) {
+  const provider = activeProvider(ctx);
+  return object(provider) && typeof provider.id === "string" && provider.id
+    ? provider.id : "unknown";
+}
+
+function logErrorRewrite(ctx) {
+  log("错误已改写：" + SOURCE_CODE + " -> " + CONTEXT_CODE + "，provider=" + providerLabel(ctx));
+}
 
 function enabled(ctx) {
   const options = object(ctx.options) ? ctx.options : {};
@@ -174,7 +209,7 @@ function enabled(ctx) {
   // compaction request. Leave the error alone in that case as well.
   if (!ctx.state || ctx.state[STATE_KEY] !== false) return false;
   if (/\/responses\/compact\/?(?:\?|$)/.test(ctx.path || "")) return false;
-  const provider = ctx.provider;
+  const provider = activeProvider(ctx);
   if (!object(provider)) return false;
   const ids = options.providers === undefined ? DEFAULT_PROVIDERS : options.providers;
   const origins = options.origins === undefined ? DEFAULT_ORIGINS : options.origins;
@@ -225,6 +260,9 @@ function compactionSignal(response, ctx) {
   const signal = Number.isSafeInteger(options.signalTokens) && options.signalTokens > 0
     ? options.signalTokens : 1000000000;
   const usage = object(response.usage) ? response.usage : {};
+  log("已发送自动压缩信号：provider=" + providerLabel(ctx) +
+    " attempts=" + ctx.state[COUNT_KEY] + " items=" + items +
+    " turnLimit=" + limit + " itemLimit=" + itemLimit);
   // Codex reads last usage.total_tokens for auto-compaction. Raising only this
   // field avoids the cumulative-token bug in the context_length_exceeded path.
   // Magpie measures upstream usage before response middleware runs.
@@ -241,15 +279,20 @@ export function onEvent(event, ctx) {
     if (response) return { ...event, response };
   }
   if (event.type === "response.failed" && object(event.response) && isTurnLimit(event.response.error)) {
+    logErrorRewrite(ctx);
     return { ...event, response: { ...event.response, error: normalized(event.response.error) } };
   }
   if (event.type === "error") {
-    if (isTurnLimit(event.error)) return { ...event, error: normalized(event.error) };
+    if (isTurnLimit(event.error)) {
+      logErrorRewrite(ctx);
+      return { ...event, error: normalized(event.error) };
+    }
     if (isTurnLimit(event)) {
       // Keep the flat code/message for consumers of the original event shape,
       // and also supply the error object read by Codex's Responses parser.
       const error = normalized(event);
       delete error.sequence_number;
+      logErrorRewrite(ctx);
       return { ...event, code: CONTEXT_CODE, message: error.message, error };
     }
   }
@@ -261,13 +304,18 @@ export function onResponse(body, ctx) {
     const response = compactionSignal(body, ctx);
     if (response) return response;
   }
-  if (isTurnLimit(body.error)) return { ...body, error: normalized(body.error) };
+  if (isTurnLimit(body.error)) {
+    logErrorRewrite(ctx);
+    return { ...body, error: normalized(body.error) };
+  }
   if (body.type === "response.failed" && object(body.response) && isTurnLimit(body.response.error)) {
+    logErrorRewrite(ctx);
     return { ...body, response: { ...body.response, error: normalized(body.response.error) } };
   }
   // Flat error envelopes are considered only for an actual failed HTTP reply.
   if (ctx.status >= 400 && isTurnLimit(body)) {
     const error = normalized(body);
+    logErrorRewrite(ctx);
     return { ...body, code: CONTEXT_CODE, message: error.message, error };
   }
 }
